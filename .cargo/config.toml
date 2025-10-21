@@ -1,0 +1,6 @@
+# Cargo configuration for ar-playground
+# This sets environment variables for all cargo commands in this project
+
+[env]
+# Set LIBCLANG_PATH for bindgen to find libclang.dylib on macOS (Homebrew LLVM)
+LIBCLANG_PATH = { value = "/opt/homebrew/opt/llvm/lib", force = true, relative = false }

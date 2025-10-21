@@ -1,258 +1,414 @@
-extern crate hidapi;
+// Include the generated bindings
+#![allow(non_upper_case_globals)]
+#![allow(non_camel_case_types)]
+#![allow(non_snake_case)]
+#![allow(dead_code)]
 
-mod sensor;
+include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
 use clap::Parser;
-use hidapi::HidApi;
-use sensor::{ImuData, SensorPacket, XrealSensorParser};
+use crossterm::{
+    cursor, execute,
+    style::{Color, Print, ResetColor, SetForegroundColor},
+    terminal::{Clear, ClearType},
+};
 use serde::Serialize;
-use std::f32::consts::PI;
 use std::fs::File;
-use std::io::Write;
-
-const XREAL_AIR_2_PRO_VID: u16 = 0x3318;
-const XREAL_AIR_2_PRO_PID: u16 = 0x0432;
+use std::io::{stdout, Write};
+use std::mem::MaybeUninit;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 #[derive(Parser, Debug)]
-#[command(name = "ar-playground", about = "CLI sensor monitor", version, author)]
+#[command(name = "ar-playground", about = "CLI sensor monitor for Xreal Air 2 Pro using xrealmacdriver", version, author)]
 struct Cli {
-    #[arg(
-        long,
-        help = "Enable test mode to emit orientation ASCII without hardware"
-    )]
+    #[arg(long, help = "Enable debug mode")]
+    debug: bool,
+
+    #[arg(long, help = "Enable test mode (simulated data)")]
     test_mode: bool,
 
-    #[arg(long, help = "Output file path for logging sensor data")]
+    #[arg(long, help = "Number of samples to collect (0 = infinite)", default_value = "100")]
+    samples: u32,
+
+    #[arg(long, help = "Polling interval in milliseconds", default_value = "10")]
+    interval: u64,
+
+    #[arg(
+        long,
+        short = 'o',
+        help = "Output file path for logging (e.g., data.csv or data.json)"
+    )]
     output: Option<String>,
 
-    #[arg(long, help = "Output format: csv or json", default_value = "csv")]
+    #[arg(
+        long,
+        short = 'f',
+        help = "Output format: csv or json",
+        default_value = "csv"
+    )]
     format: String,
+
+    #[arg(
+        long,
+        help = "Enable ASCII visualization of orientation"
+    )]
+    viz: bool,
 }
 
-#[derive(Serialize)]
-struct SensorRecord {
+#[derive(Debug, Clone, Serialize)]
+struct SensorData {
     timestamp: u64,
-    accel_x: f32,
-    accel_y: f32,
-    accel_z: f32,
-    gyro_x: f32,
-    gyro_y: f32,
-    gyro_z: f32,
-    mag_x: f32,
-    mag_y: f32,
-    mag_z: f32,
-    pitch: f32,
-    roll: f32,
+    roll_deg: f32,
+    pitch_deg: f32,
+    yaw_deg: f32,
+    quat_w: f32,
+    quat_x: f32,
+    quat_y: f32,
+    quat_z: f32,
+}
+
+// Global state for sharing data between callback and main thread
+struct AppState {
+    latest_data: Option<SensorData>,
+    sample_count: u32,
+    csv_writer: Option<csv::Writer<File>>,
+    json_file: Option<File>,
+}
+
+impl AppState {
+    fn new() -> Self {
+        Self {
+            latest_data: None,
+            sample_count: 0,
+            csv_writer: None,
+            json_file: None,
+        }
+    }
+
+    fn log_data(&mut self, data: &SensorData) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(ref mut writer) = self.csv_writer {
+            writer.serialize(data)?;
+            writer.flush()?;
+        }
+
+        if let Some(ref mut file) = self.json_file {
+            let json_line = serde_json::to_string(data)?;
+            writeln!(file, "{}", json_line)?;
+            file.flush()?;
+        }
+
+        Ok(())
+    }
+}
+
+// Global app state wrapped in Arc<Mutex<>> for thread-safe access
+static mut APP_STATE: Option<Arc<Mutex<AppState>>> = None;
+
+// Callback function for IMU events
+extern "C" fn imu_event_callback(
+    timestamp: u64,
+    _event: device_imu_event_type,
+    ahrs: *const device_imu_ahrs_type,
+) {
+    if ahrs.is_null() {
+        return;
+    }
+
+    unsafe {
+        // Get orientation as quaternion
+        let quat = device_imu_get_orientation(ahrs);
+
+        // Convert to Euler angles for easier visualization
+        let euler = device_imu_get_euler(quat);
+
+        let data = SensorData {
+            timestamp,
+            roll_deg: euler.roll.to_degrees(),
+            pitch_deg: euler.pitch.to_degrees(),
+            yaw_deg: euler.yaw.to_degrees(),
+            quat_w: quat.w,
+            quat_x: quat.x,
+            quat_y: quat.y,
+            quat_z: quat.z,
+        };
+
+        // Update global state
+        if let Some(ref state) = APP_STATE {
+            if let Ok(mut app_state) = state.lock() {
+                app_state.latest_data = Some(data.clone());
+                app_state.sample_count += 1;
+
+                // Log to file if configured
+                if let Err(e) = app_state.log_data(&data) {
+                    eprintln!("Error logging data: {}", e);
+                }
+            }
+        }
+    }
+}
+
+fn render_ascii_orientation(roll: f32, pitch: f32) -> String {
+    let mut output = String::new();
+
+    // Normalize angles to -180 to 180 range
+    let roll = roll.rem_euclid(360.0) - 180.0;
+    let pitch = pitch.rem_euclid(360.0) - 180.0;
+
+    // Create a 7x15 ASCII visualization
+    let width = 15;
+    let height = 7;
+    let center_x = width / 2;
+    let center_y = height / 2;
+
+    // Calculate pointer position based on roll and pitch
+    let roll_offset = ((roll / 90.0) * (center_x as f32)).round() as i32;
+    let pitch_offset = ((pitch / 90.0) * (center_y as f32)).round() as i32;
+
+    let pointer_x = (center_x as i32 + roll_offset).clamp(0, width as i32 - 1) as usize;
+    let pointer_y = (center_y as i32 - pitch_offset).clamp(0, height as i32 - 1) as usize;  // Inverted for natural feel
+
+    output.push_str("  ┌───────────────┐\n");
+    for y in 0..height {
+        output.push_str("  │");
+        for x in 0..width {
+            if x == pointer_x && y == pointer_y {
+                output.push('●');  // Pointer
+            } else if x == center_x && y == center_y {
+                output.push('+');  // Center
+            } else if x == center_x || y == center_y {
+                output.push('·');  // Cross-hairs
+            } else {
+                output.push(' ');
+            }
+        }
+        output.push_str("│\n");
+    }
+    output.push_str("  └───────────────┘\n");
+    output.push_str(&format!("   Roll: {:>6.1}°  Pitch: {:>6.1}°", roll, pitch));
+
+    output
+}
+
+fn display_sensor_data(data: &SensorData, show_viz: bool) -> std::io::Result<()> {
+    let mut stdout = stdout();
+
+    // Clear screen and move cursor to top
+    execute!(
+        stdout,
+        Clear(ClearType::All),
+        cursor::MoveTo(0, 0)
+    )?;
+
+    // Header
+    execute!(
+        stdout,
+        SetForegroundColor(Color::Cyan),
+        Print("╔══════════════════════════════════════════════════════════╗\n"),
+        Print("║      Xreal Air 2 Pro - Real-time Sensor Monitor        ║\n"),
+        Print("╚══════════════════════════════════════════════════════════╝\n"),
+        ResetColor,
+        Print("\n")
+    )?;
+
+    // Timestamp
+    execute!(
+        stdout,
+        SetForegroundColor(Color::DarkGrey),
+        Print(format!("  Timestamp: {}\n", data.timestamp)),
+        ResetColor,
+        Print("\n")
+    )?;
+
+    // Euler Angles (degrees)
+    execute!(
+        stdout,
+        SetForegroundColor(Color::Green),
+        Print("  Euler Angles (degrees):\n"),
+        ResetColor,
+        Print(format!("    Roll:  {:>8.2}°\n", data.roll_deg)),
+        Print(format!("    Pitch: {:>8.2}°\n", data.pitch_deg)),
+        Print(format!("    Yaw:   {:>8.2}°\n", data.yaw_deg)),
+        Print("\n")
+    )?;
+
+    // Quaternion
+    execute!(
+        stdout,
+        SetForegroundColor(Color::Yellow),
+        Print("  Quaternion:\n"),
+        ResetColor,
+        Print(format!("    w: {:>7.4}\n", data.quat_w)),
+        Print(format!("    x: {:>7.4}\n", data.quat_x)),
+        Print(format!("    y: {:>7.4}\n", data.quat_y)),
+        Print(format!("    z: {:>7.4}\n", data.quat_z)),
+        Print("\n")
+    )?;
+
+    // ASCII Visualization
+    if show_viz {
+        execute!(
+            stdout,
+            SetForegroundColor(Color::Magenta),
+            Print("  Orientation Visualization:\n"),
+            ResetColor,
+            Print(render_ascii_orientation(data.roll_deg, data.pitch_deg)),
+            Print("\n\n")
+        )?;
+    }
+
+    // Footer
+    execute!(
+        stdout,
+        SetForegroundColor(Color::DarkGrey),
+        Print("  Press Ctrl+C to stop\n"),
+        ResetColor
+    )?;
+
+    stdout.flush()?;
+    Ok(())
 }
 
 fn main() {
     let cli = Cli::parse();
+
     if cli.test_mode {
-        // Emit a deterministic orientation visualization in test mode without hardware
-        let pitch = 10.0_f32;
-        let roll = -5.0_f32;
-
-        println!("IMU Data:");
-        println!("  Accelerometer: [{:.3}, {:.3}, {:.3}] g", 0.0, 0.0, 1.0);
-        println!(
-            "  Gyroscope:     [{:.3}, {:.3}, {:.3}] deg/s",
-            0.0, 0.0, 0.0
-        );
-        println!("  Magnetometer:  [{:.1}, {:.1}, {:.1}]", 0.0, 0.0, 0.0);
-        println!("  Timestamp:     {}", 0);
-
-        println!();
-        println!("Orientation:");
-        println!("  Pitch: {:.1}°", pitch);
-        println!("  Roll:  {:.1}°", roll);
-        render_ascii_orientation(pitch, roll);
+        println!("Running in TEST MODE - no actual device connection");
+        println!("This would normally connect to Xreal Air 2 Pro glasses");
         return;
     }
 
-    println!("Searching for Xreal Air 2 Pro...");
+    // Initialize app state
+    let mut app_state = AppState::new();
 
-    let api = HidApi::new().unwrap();
-    let device_info = api
-        .device_list()
-        .find(|d| d.vendor_id() == XREAL_AIR_2_PRO_VID && d.product_id() == XREAL_AIR_2_PRO_PID);
-
-    if let Some(device_info) = device_info {
-        println!("Found Xreal Air 2 Pro!");
-        println!(
-            "  VID: {:04x}, PID: {:04x}",
-            device_info.vendor_id(),
-            device_info.product_id()
-        );
-        println!("  Serial: {}", device_info.serial_number().unwrap_or(""));
-        println!("  Product: {}", device_info.product_string().unwrap_or(""));
-
-        match device_info.open_device(&api) {
-            Ok(device) => {
-                println!("Successfully opened device. Reading sensor data...");
-                println!("Press Ctrl+C to exit\n");
-
-                let parser = XrealSensorParser::new();
-                let mut buf = [0u8; 64];
-
-                // Setup logging if output is specified
-                let mut csv_writer = if let Some(ref path) = cli.output {
-                    if cli.format == "csv" {
-                        Some(csv::Writer::from_path(path).expect("Failed to create CSV writer"))
-                    } else {
-                        None
+    // Setup output file if specified
+    if let Some(ref output_path) = cli.output {
+        match cli.format.as_str() {
+            "csv" => {
+                match csv::Writer::from_path(output_path) {
+                    Ok(writer) => {
+                        app_state.csv_writer = Some(writer);
+                        println!("✓ Logging to CSV: {}", output_path);
                     }
-                } else {
-                    None
-                };
-
-                let mut json_file = if let Some(ref path) = cli.output {
-                    if cli.format == "json" {
-                        Some(File::create(path).expect("Failed to create JSON file"))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-
-                loop {
-                    match device.read_timeout(&mut buf, 1000) {
-                        Ok(res) => {
-                            if res > 0 {
-                                let packet = parser.parse_packet(&buf[..res]);
-                                match packet {
-                                    SensorPacket::ImuData(imu) => {
-                                        // Clear the terminal for in-place update (ANSI escape code)
-                                        print!("\x1B[2J\x1B[1;1H");
-
-                                        println!("IMU Data:");
-                                        println!(
-                                            "  Accelerometer: [{:.3}, {:.3}, {:.3}] g",
-                                            imu.accelerometer.x,
-                                            imu.accelerometer.y,
-                                            imu.accelerometer.z
-                                        );
-                                        println!(
-                                            "  Gyroscope:     [{:.3}, {:.3}, {:.3}] deg/s",
-                                            imu.gyroscope.x, imu.gyroscope.y, imu.gyroscope.z
-                                        );
-                                        println!(
-                                            "  Magnetometer:  [{:.1}, {:.1}, {:.1}]",
-                                            imu.magnetometer.x,
-                                            imu.magnetometer.y,
-                                            imu.magnetometer.z
-                                        );
-                                        println!("  Timestamp:     {}", imu.timestamp);
-
-                                        // Calculate pitch and roll from accelerometer
-                                        let accel = &imu.accelerometer;
-                                        let pitch = (-accel.x)
-                                            .atan2((accel.y.powi(2) + accel.z.powi(2)).sqrt())
-                                            * 180.0
-                                            / PI;
-                                        let roll = accel.y.atan2(accel.z) * 180.0 / PI;
-
-                                        println!();
-                                        println!("Orientation:");
-                                        println!("  Pitch: {:.1}°", pitch);
-                                        println!("  Roll:  {:.1}°", roll);
-
-                                        // Draw ASCII visualization
-                                        render_ascii_orientation(pitch, roll);
-
-                                        println!();
-
-                                        // Log data if output is specified
-                                        if cli.output.is_some() {
-                                            let record = SensorRecord {
-                                                timestamp: imu.timestamp,
-                                                accel_x: imu.accelerometer.x,
-                                                accel_y: imu.accelerometer.y,
-                                                accel_z: imu.accelerometer.z,
-                                                gyro_x: imu.gyroscope.x,
-                                                gyro_y: imu.gyroscope.y,
-                                                gyro_z: imu.gyroscope.z,
-                                                mag_x: imu.magnetometer.x,
-                                                mag_y: imu.magnetometer.y,
-                                                mag_z: imu.magnetometer.z,
-                                                pitch,
-                                                roll,
-                                            };
-
-                                            if let Some(ref mut writer) = csv_writer {
-                                                writer
-                                                    .serialize(&record)
-                                                    .expect("Failed to write CSV record");
-                                                writer.flush().expect("Failed to flush CSV");
-                                            }
-
-                                            if let Some(ref mut file) = json_file {
-                                                let json = serde_json::to_string(&record)
-                                                    .expect("Failed to serialize JSON");
-                                                writeln!(file, "{}", json)
-                                                    .expect("Failed to write JSON");
-                                                file.flush().expect("Failed to flush JSON");
-                                            }
-                                        }
-                                    }
-                                    SensorPacket::ButtonState(state) => {
-                                        println!("Button State:");
-                                        println!("  Button Pressed:      {}", state.button_pressed);
-                                        println!(
-                                            "  Proximity Detected:  {}",
-                                            state.proximity_detected
-                                        );
-                                        println!();
-                                    }
-
-                                    // Visualization moved to top-level render_ascii_orientation()
-                                    SensorPacket::Unknown => {
-                                        print!("Unknown packet [type: 0x{:02x}]: ", buf[0]);
-                                        for &byte in &buf[..res.min(16)] {
-                                            print!("{:02x} ", byte);
-                                        }
-                                        println!();
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("Error reading from device: {}", e);
-                            break;
-                        }
+                    Err(e) => {
+                        eprintln!("❌ Failed to create CSV file: {}", e);
+                        std::process::exit(1);
                     }
                 }
             }
-            Err(e) => {
-                eprintln!("Error opening device: {}", e);
+            "json" => {
+                match File::create(output_path) {
+                    Ok(file) => {
+                        app_state.json_file = Some(file);
+                        println!("✓ Logging to JSON: {}", output_path);
+                    }
+                    Err(e) => {
+                        eprintln!("❌ Failed to create JSON file: {}", e);
+                        std::process::exit(1);
+                    }
+                }
+            }
+            _ => {
+                eprintln!("❌ Unsupported format: {}. Use 'csv' or 'json'", cli.format);
+                std::process::exit(1);
             }
         }
-    } else {
-        println!("Xreal Air 2 Pro not found.");
+        println!();
     }
-}
 
-fn render_ascii_orientation(pitch: f32, roll: f32) {
-    let grid_width = 9;
-    let grid_height = 3;
+    // Share app state globally
+    unsafe {
+        APP_STATE = Some(Arc::new(Mutex::new(app_state)));
+    }
 
-    let pitch_clamped = pitch.max(-45.0).min(45.0);
-    let roll_clamped = roll.max(-45.0).min(45.0);
+    println!("╔══════════════════════════════════════════════════════════╗");
+    println!("║  Xreal Air 2 Pro Monitor (using xrealmacdriver C lib)  ║");
+    println!("╚══════════════════════════════════════════════════════════╝");
+    println!();
 
-    let x = ((pitch_clamped + 45.0) / 90.0 * (grid_width as f32 - 1.0)).round() as usize;
-    let y = ((roll_clamped + 45.0) / 90.0 * (grid_height as f32 - 1.0)).round() as usize;
-
-    println!("+---------+");
-    for row in 0..grid_height {
-        print!("|");
-        for col in 0..grid_width {
-            if col == x && row == y {
-                print!("*");
-            } else {
-                print!(" ");
-            }
+    unsafe {
+        // Initialize device subsystem
+        println!("[1/3] Initializing device subsystem...");
+        if !device_init() {
+            eprintln!("❌ Failed to initialize device subsystem");
+            eprintln!("   Make sure:");
+            eprintln!("   - Xreal Air 2 Pro glasses are connected via USB-C");
+            eprintln!("   - You have the necessary permissions (may need sudo)");
+            std::process::exit(1);
         }
-        println!("|");
+        println!("✓ Device subsystem initialized");
+
+        // Initialize IMU device structure
+        println!("[2/3] Opening IMU device...");
+        let mut imu_device: MaybeUninit<device_imu_type> = MaybeUninit::zeroed();
+        let imu_device_ptr = imu_device.as_mut_ptr();
+
+        // Open IMU with callback
+        let error = device_imu_open(imu_device_ptr, Some(imu_event_callback));
+
+        if error != device_imu_error_t_DEVICE_IMU_ERROR_NO_ERROR {
+            eprintln!("❌ Failed to open IMU device (error code: {:?})", error);
+            device_exit();
+            std::process::exit(1);
+        }
+        println!("✓ IMU device opened successfully");
+
+        // Start reading data
+        println!("[3/3] Starting sensor data acquisition...");
+        println!();
+        thread::sleep(Duration::from_millis(500));
+
+        let max_samples = cli.samples;
+        let interval_ms = cli.interval;
+        let show_viz = cli.viz;
+
+        loop {
+            // Read IMU data (timeout in milliseconds)
+            let read_error = device_imu_read(imu_device_ptr, interval_ms as i32);
+
+            match read_error {
+                device_imu_error_t_DEVICE_IMU_ERROR_NO_ERROR => {
+                    // Display latest data
+                    if let Some(ref state) = APP_STATE {
+                        if let Ok(app_state) = state.lock() {
+                            if let Some(ref data) = app_state.latest_data {
+                                if let Err(e) = display_sensor_data(data, show_viz) {
+                                    if cli.debug {
+                                        eprintln!("Display error: {}", e);
+                                    }
+                                }
+                            }
+
+                            if max_samples > 0 && app_state.sample_count >= max_samples {
+                                println!();
+                                println!("✓ Collected {} samples, stopping...", app_state.sample_count);
+                                break;
+                            }
+                        }
+                    }
+                }
+                device_imu_error_t_DEVICE_IMU_ERROR_UNPLUGGED => {
+                    eprintln!();
+                    eprintln!("❌ Device unplugged!");
+                    break;
+                }
+                _ => {
+                    if cli.debug {
+                        eprintln!("Warning: IMU read error: {:?}", read_error);
+                    }
+                }
+            }
+
+            // Small delay between reads
+            thread::sleep(Duration::from_millis(interval_ms));
+        }
+
+        // Cleanup
+        println!();
+        println!("Cleaning up...");
+        device_imu_close(imu_device_ptr);
+        device_exit();
+        println!("✓ Shutdown complete");
     }
-    println!("+---------+");
 }
