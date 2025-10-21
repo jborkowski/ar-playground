@@ -4,8 +4,11 @@ mod sensor;
 
 use clap::Parser;
 use hidapi::HidApi;
-use sensor::{SensorPacket, XrealSensorParser};
+use sensor::{ImuData, SensorPacket, XrealSensorParser};
+use serde::Serialize;
 use std::f32::consts::PI;
+use std::fs::File;
+use std::io::Write;
 
 const XREAL_AIR_2_PRO_VID: u16 = 0x3318;
 const XREAL_AIR_2_PRO_PID: u16 = 0x0432;
@@ -18,6 +21,28 @@ struct Cli {
         help = "Enable test mode to emit orientation ASCII without hardware"
     )]
     test_mode: bool,
+
+    #[arg(long, help = "Output file path for logging sensor data")]
+    output: Option<String>,
+
+    #[arg(long, help = "Output format: csv or json", default_value = "csv")]
+    format: String,
+}
+
+#[derive(Serialize)]
+struct SensorRecord {
+    timestamp: u64,
+    accel_x: f32,
+    accel_y: f32,
+    accel_z: f32,
+    gyro_x: f32,
+    gyro_y: f32,
+    gyro_z: f32,
+    mag_x: f32,
+    mag_y: f32,
+    mag_z: f32,
+    pitch: f32,
+    roll: f32,
 }
 
 fn main() {
@@ -69,6 +94,27 @@ fn main() {
                 let parser = XrealSensorParser::new();
                 let mut buf = [0u8; 64];
 
+                // Setup logging if output is specified
+                let mut csv_writer = if let Some(ref path) = cli.output {
+                    if cli.format == "csv" {
+                        Some(csv::Writer::from_path(path).expect("Failed to create CSV writer"))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                let mut json_file = if let Some(ref path) = cli.output {
+                    if cli.format == "json" {
+                        Some(File::create(path).expect("Failed to create JSON file"))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
                 loop {
                     match device.read_timeout(&mut buf, 1000) {
                         Ok(res) => {
@@ -115,6 +161,39 @@ fn main() {
                                         render_ascii_orientation(pitch, roll);
 
                                         println!();
+
+                                        // Log data if output is specified
+                                        if cli.output.is_some() {
+                                            let record = SensorRecord {
+                                                timestamp: imu.timestamp,
+                                                accel_x: imu.accelerometer.x,
+                                                accel_y: imu.accelerometer.y,
+                                                accel_z: imu.accelerometer.z,
+                                                gyro_x: imu.gyroscope.x,
+                                                gyro_y: imu.gyroscope.y,
+                                                gyro_z: imu.gyroscope.z,
+                                                mag_x: imu.magnetometer.x,
+                                                mag_y: imu.magnetometer.y,
+                                                mag_z: imu.magnetometer.z,
+                                                pitch,
+                                                roll,
+                                            };
+
+                                            if let Some(ref mut writer) = csv_writer {
+                                                writer
+                                                    .serialize(&record)
+                                                    .expect("Failed to write CSV record");
+                                                writer.flush().expect("Failed to flush CSV");
+                                            }
+
+                                            if let Some(ref mut file) = json_file {
+                                                let json = serde_json::to_string(&record)
+                                                    .expect("Failed to serialize JSON");
+                                                writeln!(file, "{}", json)
+                                                    .expect("Failed to write JSON");
+                                                file.flush().expect("Failed to flush JSON");
+                                            }
+                                        }
                                     }
                                     SensorPacket::ButtonState(state) => {
                                         println!("Button State:");
