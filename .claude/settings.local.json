@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "allow": [
+      "SlashCommand(/ask-gemini-research Research the Xreal Air 2 Pro AR glasses with focus on:\n\n1. **Technical specifications:**\n   - Display resolution, refresh rate, FOV\n   - Sensors available (IMU, gyroscope, accelerometer, etc.)\n   - USB connectivity (USB-C, protocol used)\n   - Power requirements\n\n2. **Existing software ecosystem:**\n   - Official SDKs or developer tools\n   - Nebula app and its capabilities\n   - Any reverse engineering projects or open source drivers\n   - Community efforts for Linux/macOS support\n\n3. **USB protocol and communication:**\n   - How the glasses communicate with the host\n   - Display protocol (DisplayPort over USB-C, HDMI alt mode, etc.)\n   - Any sensor data transmission methods\n   - Control interfaces\n\n4. **macOS compatibility:**\n   - Current state of macOS support\n   - Any existing drivers or tools for macOS\n   - Challenges specific to macOS\n\n5. **Similar projects:**\n   - Open source AR glasses drivers\n   - Rust or Zig USB driver examples\n   - Any prior art for Xreal/Nreal glasses\n\nPlease provide detailed findings with sources and technical details that would help building a custom driver and applications.)",
+      "mcp__hub__memory-create_entities",
+      "mcp__hub__memory-create_relations",
+      "Bash(task-master list:*)",
+      "Bash(task-master show:*)",
+      "Bash(task-master expand:*)",
+      "WebSearch",
+      "Bash(cargo build:*)",
+      "Bash(task-master update-task:*)"
+    ],
+    "deny": [],
+    "ask": []
+  },
+  "enabledMcpjsonServers": [
+    "task-master-ai"
+  ],
+  "enableAllProjectMcpServers": true
+}

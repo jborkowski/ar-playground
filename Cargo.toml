@@ -1,0 +1,9 @@
+[package]
+name = "ar-playground"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+hidapi = "2.5.0"
+byteorder = "1.5.0"
+nalgebra = "0.33.0"
