@@ -12,6 +12,14 @@ name = "ar-playground"
 path = "src/main.rs"
 required-features = ["bin"]
 
+[[bin]]
+name = "ar-display"
+path = "src/bin/ar-display.rs"
+
+[[bin]]
+name = "test-virtual-display"
+path = "src/bin/test-virtual-display.rs"
+
 [features]
 default = []
 bin = []
@@ -26,6 +34,10 @@ chrono = "0.4"
 core-graphics = "0.24"
 core-foundation = "0.10"
 io-kit-sys = "0.4"
+hidapi = "2.6"
+dirs = "5.0"
+cocoa = "0.25"
+objc = "0.2"
 
 [dev-dependencies]
 assert_cmd = "2.0"

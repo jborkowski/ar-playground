@@ -12,9 +12,11 @@ use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use core_graphics::display::CGDirectDisplayID;
 use std::error::Error;
+use std::ffi::CString;
 use std::fmt;
 use std::os::raw::c_void;
 use std::ptr;
+use std::sync::OnceLock;
 
 // Manual FFI declarations for private CoreGraphics APIs
 // These are not exposed in public headers or the core-graphics crate
@@ -50,33 +52,81 @@ extern "C" {
     static kCFTypeDictionaryValueCallBacks: c_void;
 }
 
-#[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
-    /// Creates a new virtual display (PRIVATE API)
-    ///
-    /// This function is weakly linked and may not be available on all macOS versions.
-    /// Returns NULL if creation fails (e.g., permission denied, API not available)
-    #[link_name = "CGVirtualDisplayCreate"]
-    fn CGVirtualDisplayCreate_impl(
-        descriptor: CFDictionaryRef,
-        callback: CGVirtualDisplayFrameCompletionHandler,
-        user_info: *mut std::ffi::c_void,
-    ) -> CGVirtualDisplayRef;
+// Runtime function pointer types for private CoreGraphics APIs
+type CGVirtualDisplayCreateFn = unsafe extern "C" fn(
+    descriptor: CFDictionaryRef,
+    callback: CGVirtualDisplayFrameCompletionHandler,
+    user_info: *mut c_void,
+) -> CGVirtualDisplayRef;
 
-    /// Gets the CGDirectDisplayID for a virtual display (PRIVATE API)
-    #[link_name = "CGVirtualDisplayGetDisplayID"]
-    fn CGVirtualDisplayGetDisplayID_impl(display: CGVirtualDisplayRef) -> CGDirectDisplayID;
+type CGVirtualDisplayGetDisplayIDFn =
+    unsafe extern "C" fn(display: CGVirtualDisplayRef) -> CGDirectDisplayID;
+
+// External function to load symbols at runtime
+extern "C" {
+    fn dlopen(filename: *const std::os::raw::c_char, flag: std::os::raw::c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const std::os::raw::c_char) -> *mut c_void;
+}
+
+const RTLD_NOW: std::os::raw::c_int = 0x2;
+
+/// Runtime-loaded function pointers for private APIs
+struct VirtualDisplayAPI {
+    create_fn: CGVirtualDisplayCreateFn,
+    get_display_id_fn: CGVirtualDisplayGetDisplayIDFn,
+}
+
+static VIRTUAL_DISPLAY_API: OnceLock<Option<VirtualDisplayAPI>> = OnceLock::new();
+
+/// Load the private virtual display APIs at runtime
+///
+/// Returns None if the APIs are not available on this system
+fn load_virtual_display_api() -> Option<&'static VirtualDisplayAPI> {
+    VIRTUAL_DISPLAY_API
+        .get_or_init(|| unsafe {
+            // Open CoreGraphics framework
+            let framework_path = CString::new("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+                .ok()?;
+            let handle = dlopen(framework_path.as_ptr(), RTLD_NOW);
+            if handle.is_null() {
+                eprintln!("Failed to load CoreGraphics framework");
+                return None;
+            }
+
+            // Load CGVirtualDisplayCreate
+            let create_sym = CString::new("CGVirtualDisplayCreate").ok()?;
+            let create_ptr = dlsym(handle, create_sym.as_ptr());
+            if create_ptr.is_null() {
+                eprintln!("CGVirtualDisplayCreate not found in CoreGraphics");
+                return None;
+            }
+
+            // Load CGVirtualDisplayGetDisplayID
+            let get_id_sym = CString::new("CGVirtualDisplayGetDisplayID").ok()?;
+            let get_id_ptr = dlsym(handle, get_id_sym.as_ptr());
+            if get_id_ptr.is_null() {
+                eprintln!("CGVirtualDisplayGetDisplayID not found in CoreGraphics");
+                return None;
+            }
+
+            Some(VirtualDisplayAPI {
+                create_fn: std::mem::transmute(create_ptr),
+                get_display_id_fn: std::mem::transmute(get_id_ptr),
+            })
+        })
+        .as_ref()
 }
 
 /// Safe wrapper for CGVirtualDisplayCreate
 ///
-/// Returns None if the API is not available (will check at runtime via weak linking)
-unsafe fn CGVirtualDisplayCreate(
+/// Returns None if the API is not available (loaded at runtime)
+unsafe fn cgvirtual_display_create(
     descriptor: CFDictionaryRef,
     callback: CGVirtualDisplayFrameCompletionHandler,
-    user_info: *mut std::ffi::c_void,
+    user_info: *mut c_void,
 ) -> Option<CGVirtualDisplayRef> {
-    let result = CGVirtualDisplayCreate_impl(descriptor, callback, user_info);
+    let api = load_virtual_display_api()?;
+    let result = (api.create_fn)(descriptor, callback, user_info);
     if result.is_null() {
         None
     } else {
@@ -85,8 +135,9 @@ unsafe fn CGVirtualDisplayCreate(
 }
 
 /// Safe wrapper for CGVirtualDisplayGetDisplayID
-unsafe fn CGVirtualDisplayGetDisplayID(display: CGVirtualDisplayRef) -> CGDirectDisplayID {
-    CGVirtualDisplayGetDisplayID_impl(display)
+unsafe fn cgvirtual_display_get_display_id(display: CGVirtualDisplayRef) -> Option<CGDirectDisplayID> {
+    let api = load_virtual_display_api()?;
+    Some((api.get_display_id_fn)(display))
 }
 
 /// Error type for virtual display operations
@@ -204,12 +255,17 @@ impl VirtualDisplay {
     /// The virtual display will be automatically destroyed when this object is dropped.
     pub fn create(config: VirtualDisplayConfig) -> Result<Self, VirtualDisplayError> {
         unsafe {
+            // Check if API is available
+            if load_virtual_display_api().is_none() {
+                return Err(VirtualDisplayError::ApiUnavailable);
+            }
+
             // Build the descriptor dictionary
             let descriptor = Self::build_descriptor(&config)?;
 
             // Call CGVirtualDisplayCreate with null callback and userInfo
             // We don't need frame callbacks for basic display creation
-            let display_ref = CGVirtualDisplayCreate(
+            let display_ref = cgvirtual_display_create(
                 descriptor,
                 ptr::null(), // No frame callback
                 ptr::null_mut(), // No user info
@@ -229,7 +285,8 @@ impl VirtualDisplay {
             };
 
             // Get the display ID
-            let display_id = CGVirtualDisplayGetDisplayID(display_ref);
+            let display_id = cgvirtual_display_get_display_id(display_ref)
+                .ok_or_else(|| VirtualDisplayError::ApiUnavailable)?;
 
             Ok(Self {
                 display_ref,

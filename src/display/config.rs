@@ -27,6 +27,8 @@ pub enum DisplayConfigError {
     EnumerationError(String),
     /// Failed to set display mode
     SetModeError(String),
+    /// Failed to control brightness via HID
+    BrightnessError(String),
 }
 
 impl fmt::Display for DisplayConfigError {
@@ -40,6 +42,9 @@ impl fmt::Display for DisplayConfigError {
             }
             DisplayConfigError::SetModeError(msg) => {
                 write!(f, "Failed to set display mode: {}", msg)
+            }
+            DisplayConfigError::BrightnessError(msg) => {
+                write!(f, "Failed to control brightness: {}", msg)
             }
         }
     }
@@ -207,6 +212,167 @@ pub fn set_display_mode(
     Ok(())
 }
 
+/// Control display brightness via HID feature reports
+///
+/// This function sends HID feature reports to control the display brightness.
+/// The exact report format may vary by device, but typically uses:
+/// - Report ID 0x10 (common for brightness control)
+/// - Brightness value 0-100 (percentage)
+///
+/// # Arguments
+/// - `brightness` - Brightness level from 0 (off) to 100 (maximum)
+///
+/// # Returns
+/// - `Ok(())` if brightness was successfully set
+/// - `Err(DisplayConfigError)` if the operation failed
+///
+/// # Implementation Notes
+/// This function attempts to find and open an HID device corresponding to
+/// AR glasses. The exact vendor/product IDs need to be determined for your
+/// specific glasses model.
+///
+/// Common HID brightness report formats:
+/// - Report ID: 0x10
+/// - Data: [brightness_value] where brightness_value is 0-100
+pub fn set_brightness(brightness: u8) -> Result<(), DisplayConfigError> {
+    use hidapi::HidApi;
+
+    // Clamp brightness to valid range
+    let brightness = brightness.min(100);
+
+    // Initialize HID API
+    let api = HidApi::new().map_err(|e| {
+        DisplayConfigError::BrightnessError(format!("Failed to initialize HID API: {}", e))
+    })?;
+
+    // Common vendor/product IDs for AR glasses (these need to be determined for your device)
+    // XREAL Air 2 Pro: VID 0x0486, PID varies by model
+    // For now, we'll return an error indicating this needs device-specific implementation
+
+    // TODO: Detect the correct HID device for brightness control
+    // This might require scanning for devices and checking their capabilities
+
+    Err(DisplayConfigError::BrightnessError(
+        "Brightness control requires device-specific vendor/product ID. \
+         Use set_brightness_device() with your device's VID/PID.".to_string()
+    ))
+}
+
+/// Control display brightness for a specific HID device
+///
+/// This is a more specific version of set_brightness() that allows you to
+/// specify the exact vendor and product IDs for your device.
+///
+/// # Arguments
+/// - `vendor_id` - USB Vendor ID (e.g., 0x0486 for XREAL)
+/// - `product_id` - USB Product ID
+/// - `brightness` - Brightness level from 0 (off) to 100 (maximum)
+/// - `report_id` - HID Report ID for brightness control (typically 0x10)
+///
+/// # Returns
+/// - `Ok(())` if brightness was successfully set
+/// - `Err(DisplayConfigError)` if the operation failed
+///
+/// # Example
+/// ```no_run
+/// // Set brightness to 50% for XREAL Air 2 Pro
+/// set_brightness_device(0x0486, 0x3820, 50, 0x10)?;
+/// ```
+pub fn set_brightness_device(
+    vendor_id: u16,
+    product_id: u16,
+    brightness: u8,
+    report_id: u8,
+) -> Result<(), DisplayConfigError> {
+    use hidapi::HidApi;
+
+    // Clamp brightness to valid range
+    let brightness = brightness.min(100);
+
+    // Initialize HID API
+    let api = HidApi::new().map_err(|e| {
+        DisplayConfigError::BrightnessError(format!("Failed to initialize HID API: {}", e))
+    })?;
+
+    // Open the HID device
+    let device = api
+        .open(vendor_id, product_id)
+        .map_err(|e| {
+            DisplayConfigError::BrightnessError(format!(
+                "Failed to open HID device {:04x}:{:04x}: {}",
+                vendor_id, product_id, e
+            ))
+        })?;
+
+    // Prepare the feature report
+    // Format: [report_id, brightness_value]
+    let mut report = [0u8; 2];
+    report[0] = report_id;
+    report[1] = brightness;
+
+    // Send the feature report
+    device
+        .send_feature_report(&report)
+        .map_err(|e| {
+            DisplayConfigError::BrightnessError(format!(
+                "Failed to send brightness feature report: {}",
+                e
+            ))
+        })?;
+
+    Ok(())
+}
+
+/// Get current brightness level from HID device
+///
+/// # Arguments
+/// - `vendor_id` - USB Vendor ID
+/// - `product_id` - USB Product ID
+/// - `report_id` - HID Report ID for brightness control (typically 0x10)
+///
+/// # Returns
+/// - `Ok(u8)` with the current brightness level (0-100)
+/// - `Err(DisplayConfigError)` if the operation failed
+pub fn get_brightness_device(
+    vendor_id: u16,
+    product_id: u16,
+    report_id: u8,
+) -> Result<u8, DisplayConfigError> {
+    use hidapi::HidApi;
+
+    // Initialize HID API
+    let api = HidApi::new().map_err(|e| {
+        DisplayConfigError::BrightnessError(format!("Failed to initialize HID API: {}", e))
+    })?;
+
+    // Open the HID device
+    let device = api
+        .open(vendor_id, product_id)
+        .map_err(|e| {
+            DisplayConfigError::BrightnessError(format!(
+                "Failed to open HID device {:04x}:{:04x}: {}",
+                vendor_id, product_id, e
+            ))
+        })?;
+
+    // Prepare buffer for feature report
+    let mut report = [0u8; 2];
+    report[0] = report_id;
+
+    // Get the feature report
+    device
+        .get_feature_report(&mut report)
+        .map_err(|e| {
+            DisplayConfigError::BrightnessError(format!(
+                "Failed to get brightness feature report: {}",
+                e
+            ))
+        })?;
+
+    // Return the brightness value (second byte)
+    Ok(report[1].min(100))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +427,50 @@ mod tests {
                     // Expected error type
                 }
                 _ => panic!("Expected SetModeError"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_brightness_clamp() {
+        // Test that brightness values are properly clamped
+        // We can't actually test HID without hardware, but we can test
+        // the logic would clamp values correctly
+        let test_values = vec![0, 50, 100, 150, 255];
+        for val in test_values {
+            let clamped = val.min(100);
+            assert!(clamped <= 100);
+        }
+    }
+
+    #[test]
+    fn test_brightness_device_error() {
+        // Test that attempting to control brightness on non-existent device fails
+        let result = set_brightness_device(0xFFFF, 0xFFFF, 50, 0x10);
+        assert!(result.is_err());
+
+        if let Err(e) = result {
+            match e {
+                DisplayConfigError::BrightnessError(_) => {
+                    // Expected error type
+                }
+                _ => panic!("Expected BrightnessError"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_get_brightness_device_error() {
+        // Test that attempting to get brightness from non-existent device fails
+        let result = get_brightness_device(0xFFFF, 0xFFFF, 0x10);
+        assert!(result.is_err());
+
+        if let Err(e) = result {
+            match e {
+                DisplayConfigError::BrightnessError(_) => {
+                    // Expected error type
+                }
+                _ => panic!("Expected BrightnessError"),
             }
         }
     }

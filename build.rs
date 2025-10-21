@@ -113,6 +113,10 @@ fn main() {
     println!("cargo:rustc-link-lib=framework=CoreVideo");
     println!("cargo:rustc-link-lib=framework=IOSurface");
 
+    // Link against frameworks needed for window management
+    println!("cargo:rustc-link-lib=framework=ApplicationServices");
+    println!("cargo:rustc-link-lib=framework=Carbon");
+
     // Note: No rpaths needed since everything is statically linked
 
     // Tell cargo to invalidate the built crate whenever the wrapper changes
