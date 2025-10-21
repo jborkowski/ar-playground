@@ -10,7 +10,9 @@
       "mcp__task-master-ai__autopilot_complete_phase",
       "mcp__task-master-ai__autopilot_commit",
       "Bash(task-master autopilot:*)",
-      "Bash(git commit -m \"$(cat <<''EOF''\nfeat(display): implement IOKit USB-to-Display correlation\n\nTask 6.2: Implement IOKit USB-to-Display Correlation\n- Add UsbDeviceIdentifier struct with vendor_id and product_id\n- Implement find_display_for_usb_device function\n- Add USB display correlation tests (8 passing)\n- Add core-foundation and io-kit-sys dependencies\n\nTests: 8 passing, 0 failing\nPhase: Complete (RED → GREEN → COMMIT)\nEOF\n)\")"
+      "Bash(git commit -m \"$(cat <<''EOF''\nfeat(display): implement IOKit USB-to-Display correlation\n\nTask 6.2: Implement IOKit USB-to-Display Correlation\n- Add UsbDeviceIdentifier struct with vendor_id and product_id\n- Implement find_display_for_usb_device function\n- Add USB display correlation tests (8 passing)\n- Add core-foundation and io-kit-sys dependencies\n\nTests: 8 passing, 0 failing\nPhase: Complete (RED → GREEN → COMMIT)\nEOF\n)\")",
+      "Bash(task-master set-status:*)",
+      "Bash(git commit:*)"
     ],
     "deny": [],
     "ask": []
