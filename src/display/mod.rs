@@ -2,3 +2,4 @@
 pub mod listener;
 pub mod usb_display;
 pub mod properties;
+pub mod service;
