@@ -17,7 +17,8 @@
       "WebSearch",
       "mcp__task-master-ai__update_subtask",
       "WebFetch(domain:github.com)",
-      "WebFetch(domain:docs.rs)"
+      "WebFetch(domain:docs.rs)",
+      "Bash(task-master update-subtask --id=8.1 --prompt=\"Research completed. Key findings:\n\nCRITICAL: CGVirtualDisplayCreate is UNDOCUMENTED PRIVATE API in CoreGraphics. Not in public SDK, not in core-graphics crate. High risk of API changes.\n\nAlternative approaches found:\n1. KEXT (kernel extension) - complex but officially supported\n2. CoreDisplay private APIs - used by node-mac-virtual-display\n3. Custom FFI bindings to CGVirtualDisplayCreate - accepted risk path\n\nPublic core-graphics crate provides: display enumeration, info, modes, configuration - but NOT virtual display creation.\n\nRecommended: Create custom FFI bindings via bindgen, accept private API risks. Required frameworks already linked (CoreGraphics, CoreFoundation, IOKit).\")"
     ],
     "deny": [],
     "ask": []

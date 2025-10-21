@@ -3,7 +3,7 @@
 // This module provides functionality to enumerate available display modes,
 // set display configurations, and control display properties like brightness.
 
-use core_graphics::display::{CGDisplay, CGDisplayMode};
+use core_graphics::display::{CGConfigureOption, CGDisplay, CGDisplayMode};
 use std::error::Error;
 use std::fmt;
 use std::ptr;
@@ -120,6 +120,93 @@ pub fn list_display_modes(display_id: u32) -> Result<Vec<DisplayMode>, DisplayCo
     Ok(display_modes)
 }
 
+/// Set display mode for a given display
+///
+/// This function changes the display resolution, refresh rate, and pixel encoding
+/// by applying a specific display mode.
+///
+/// # Arguments
+/// - `display_id` - The CGDirectDisplayID to configure
+/// - `width` - Desired width in pixels
+/// - `height` - Desired height in pixels
+/// - `refresh_rate` - Desired refresh rate (0.0 for default/any)
+///
+/// # Returns
+/// - `Ok(())` if the mode was successfully applied
+/// - `Err(DisplayConfigError)` if the display is invalid or mode cannot be set
+///
+/// # Implementation Notes
+/// Uses the CoreGraphics display configuration API:
+/// 1. Begin configuration transaction
+/// 2. Find matching display mode
+/// 3. Configure display with the mode
+/// 4. Complete configuration transaction
+pub fn set_display_mode(
+    display_id: u32,
+    width: u32,
+    height: u32,
+    refresh_rate: f64,
+) -> Result<(), DisplayConfigError> {
+    let display = CGDisplay::new(display_id);
+
+    // Get all available modes
+    let modes = CGDisplayMode::all_display_modes(display_id, ptr::null())
+        .ok_or_else(|| {
+            DisplayConfigError::InvalidDisplay(format!(
+                "Display {} not found or has no available modes",
+                display_id
+            ))
+        })?;
+
+    // Find a matching mode
+    let target_mode = modes
+        .into_iter()
+        .find(|mode| {
+            let mode_width = mode.width() as u32;
+            let mode_height = mode.height() as u32;
+            let mode_refresh = mode.refresh_rate();
+
+            // Match width and height exactly
+            // For refresh rate, if 0.0 is specified, accept any refresh rate
+            let refresh_matches = if refresh_rate == 0.0 {
+                true
+            } else {
+                (mode_refresh - refresh_rate).abs() < 0.01
+            };
+
+            mode_width == width && mode_height == height && refresh_matches
+        })
+        .ok_or_else(|| {
+            DisplayConfigError::SetModeError(format!(
+                "No matching mode found for {}x{} @ {}Hz",
+                width, height, refresh_rate
+            ))
+        })?;
+
+    // Begin configuration transaction
+    let config_ref = display.begin_configuration().map_err(|e| {
+        DisplayConfigError::SetModeError(format!("Failed to begin configuration: {:?}", e))
+    })?;
+
+    // Configure the display with the new mode
+    display
+        .configure_display_with_display_mode(&config_ref, &target_mode)
+        .map_err(|e| {
+            // Try to cancel the configuration on error
+            let _ = display.cancel_configuration(&config_ref);
+            DisplayConfigError::SetModeError(format!("Failed to configure display mode: {:?}", e))
+        })?;
+
+    // Complete the configuration (apply changes)
+    display
+        .complete_configuration(&config_ref, CGConfigureOption::ConfigurePermanently)
+        .map_err(|e| {
+            DisplayConfigError::SetModeError(format!("Failed to complete configuration: {:?}", e))
+        })?;
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +238,30 @@ mod tests {
         // Try to list modes for an invalid display ID
         let result = list_display_modes(999999);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_set_mode_invalid_display() {
+        // Try to set mode for an invalid display ID
+        let result = set_display_mode(999999, 1920, 1080, 60.0);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_set_mode_invalid_resolution() {
+        // This test assumes main display exists
+        // Try to set an impossible resolution
+        let display = CGDisplay::main();
+        let result = set_display_mode(display.id, 99999, 99999, 60.0);
+        assert!(result.is_err());
+
+        if let Err(e) = result {
+            match e {
+                DisplayConfigError::SetModeError(_) => {
+                    // Expected error type
+                }
+                _ => panic!("Expected SetModeError"),
+            }
+        }
     }
 }
