@@ -4,7 +4,11 @@
       "mcp__task-master-ai__expand_task",
       "mcp__task-master-ai__autopilot_resume",
       "Bash(git add:*)",
-      "Bash(git commit -m \"$(cat <<''EOF''\nchore: save work in progress before starting autopilot for task 6\n\n- Add task master expansion for task 6\n- Update dependencies and build configuration\n- Add Makefile for build automation\nEOF\n)\")"
+      "Bash(git commit -m \"$(cat <<''EOF''\nchore: save work in progress before starting autopilot for task 6\n\n- Add task master expansion for task 6\n- Update dependencies and build configuration\n- Add Makefile for build automation\nEOF\n)\")",
+      "Bash(mkdir:*)",
+      "Bash(cargo test:*)",
+      "mcp__task-master-ai__autopilot_complete_phase",
+      "mcp__task-master-ai__autopilot_commit"
     ],
     "deny": [],
     "ask": []
