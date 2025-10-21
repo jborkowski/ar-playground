@@ -108,16 +108,36 @@ fn main() {
     println!("cargo:rustc-link-lib=framework=CoreFoundation");
     println!("cargo:rustc-link-lib=framework=AppKit");
 
+    // Link against frameworks needed for virtual display support
+    println!("cargo:rustc-link-lib=framework=CoreGraphics");
+    println!("cargo:rustc-link-lib=framework=CoreVideo");
+    println!("cargo:rustc-link-lib=framework=IOSurface");
+
     // Note: No rpaths needed since everything is statically linked
 
     // Tell cargo to invalidate the built crate whenever the wrapper changes
     println!("cargo:rerun-if-changed=wrapper.h");
+    println!("cargo:rerun-if-changed=virtual_display.h");
+
+    // Get macOS SDK path for system frameworks
+    let sdk_path = Command::new("xcrun")
+        .args(&["--sdk", "macosx", "--show-sdk-path"])
+        .output()
+        .expect("Failed to get macOS SDK path")
+        .stdout;
+    let sdk_path = String::from_utf8(sdk_path)
+        .expect("Invalid UTF-8 in SDK path")
+        .trim()
+        .to_string();
 
     // Generate bindings
     let bindings = bindgen::Builder::default()
         .header("wrapper.h")
         .clang_arg(format!("-I{}/interface_lib/include", xreal_driver_path))
         .clang_arg(format!("-I{}/interface_lib/modules/Fusion/Fusion", xreal_driver_path))
+        .clang_arg(format!("-I{}/System/Library/Frameworks", sdk_path))
+        .clang_arg("-F/System/Library/Frameworks")
+        .clang_arg("-F/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/System/Library/Frameworks")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .generate()
         .expect("Unable to generate bindings");
